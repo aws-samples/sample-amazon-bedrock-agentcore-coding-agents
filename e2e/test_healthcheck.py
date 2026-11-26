@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import mmap
+import os
 import re
 import threading
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -141,3 +144,156 @@ def test_every_role_image_runs_the_shared_server_with_its_own_cli():
         assert argv[:4] == ["python3", "/app/healthcheck.py", "--agent", role], role
         busy = {argv[i + 1] for i, a in enumerate(argv) if a == "--busy"}
         assert expected[role] <= busy, (role, busy)
+
+
+# --- The V2 build warmup hook (POST /warmup) ------------------------------------
+
+def _post(port: int, kind: str | None):
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/warmup", data=b"", method="POST")
+    if kind is not None:
+        request.add_header(healthcheck.WARMUP_TYPE_HEADER, kind)
+    try:
+        with urllib.request.urlopen(request) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+
+
+def _serve(warmup):
+    status = healthcheck.Status(set(), clock=lambda: 1, probe=lambda busy: False)
+    server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                 healthcheck.make_handler("claude-code", status, warmup))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_a_command_is_pinned_with_its_whole_npm_tree_or_as_its_own_file(tmp_path, monkeypatch):
+    """A native optional dependency beside the npm launcher must be pinned too."""
+    tree = tmp_path / "lib" / "node_modules"
+    cli = tree / "@anthropic-ai" / "claude-code" / "cli.js"
+    native = tree / "@anthropic-ai" / "claude-code-linux-arm64" / "claude"
+    for path in (cli, native):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * 10)
+    binary = tmp_path / "opt" / "kiro-cli"
+    binary.parent.mkdir()
+    binary.write_bytes(b"y" * 10)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, target in (("claude", cli), ("kiro-cli", binary)):
+        (bindir / name).symlink_to(target)
+        target.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    roots = healthcheck.pin_roots(["claude", "kiro-cli", "missing"], [str(tmp_path / "nope")])
+    assert roots == [os.path.realpath(tree), os.path.realpath(binary)]
+    files = {p for p, _ in healthcheck._files(roots)}
+    assert files == {os.path.realpath(p) for p in (cli, native, binary)}
+
+
+def test_the_memory_call_pins_every_file_and_the_disk_call_reads_them(tmp_path):
+    for i in range(3):
+        (tmp_path / f"f{i}").write_bytes(b"z" * (mmap.PAGESIZE * 2 + i))
+    (tmp_path / "link").symlink_to(tmp_path / "f0")      # counted once
+    (tmp_path / "empty").write_bytes(b"")                # nothing to map
+    warmup = healthcheck.Warmup([str(tmp_path)])
+    server = _serve(warmup)
+    try:
+        port = server.server_port
+        code, memory = _post(port, "memory")
+        assert code == 200 and memory["pin"]["files"] == 3 and memory["pin"]["complete"]
+        code, disk = _post(port, "disk")
+        assert code == 200 and disk["read"]["files"] == 3
+        assert disk["read"]["bytes"] == memory["pin"]["bytes"]
+        state = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/warmup-state"))
+        assert [c["type"] for c in state["calls"]] == ["memory", "disk"]
+        assert state["pinned_files"] == 3
+    finally:
+        server.shutdown()
+
+
+def test_a_warmup_never_fails_the_build_except_for_a_malformed_call(tmp_path, monkeypatch):
+    """A non-2xx answer fails the whole V2 build, so an error is recorded, not raised;
+    only a call without the platform's type header is refused."""
+    warmup = healthcheck.Warmup([str(tmp_path)])
+    monkeypatch.setattr(warmup, "pin", lambda deadline: 1 / 0)
+    server = _serve(warmup)
+    try:
+        code, body = _post(server.server_port, "memory")
+        assert code == 200 and "ZeroDivisionError" in body["error"]
+        assert _post(server.server_port, None)[0] == 400
+        assert _post(server.server_port, "other")[0] == 400
+    finally:
+        server.shutdown()
+
+
+def test_the_warmup_stops_at_its_own_deadline_inside_the_platform_budget(tmp_path):
+    for i in range(3):
+        (tmp_path / f"f{i}").write_bytes(b"z")
+    ticks = iter(range(0, 1000, 60))                     # each read of the clock: +60 s
+    warmup = healthcheck.Warmup([str(tmp_path)], clock=lambda: next(ticks))
+    result = warmup.call("memory")
+    assert result["pin"]["complete"] is False
+    assert healthcheck.WARMUP_DEADLINE_S < 120
+
+
+def test_every_role_image_pins_its_own_cli_for_the_v2_warmup():
+    expected = {"claude-code": {"claude"}, "claude-code-validator": {"claude"},
+                "codex": {"codex"}, "kiro": {"kiro-cli", "kiro-cli-chat"},
+                "opencode": {"opencode"}}
+    for role in ROLES:
+        text = (ROOT / "coding-agents" / role / "Dockerfile").read_text()
+        argv = json.loads(re.search(r'^CMD (\[.*\])$', text, re.M).group(1))
+        pinned = {argv[i + 1] for i, a in enumerate(argv) if a == "--pin-command"}
+        assert expected[role] | {"node"} <= pinned, (role, pinned)
+
+
+def test_pinning_more_files_than_the_open_file_limit_keeps_every_file(tmp_path):
+    """The first live V2 build pinned 1,018 of 1,722 files: each mapping held a file
+    descriptor until the open-file limit, and the CLI's binary came after that."""
+    import resource
+    import subprocess
+    import sys
+    for i in range(300):
+        (tmp_path / f"f{i:03}").write_bytes(b"z" * 10)
+    script = (
+        "import importlib.util, json, resource, sys\n"
+        f"resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n"
+        f"spec = importlib.util.spec_from_file_location('h', {str(ROOT / 'coding-agents' / 'healthcheck.py')!r})\n"
+        "h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)\n"
+        f"print(json.dumps(h.Warmup([{str(tmp_path)!r}]).pin(float('inf'))))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    result = json.loads(out.stdout)
+    if sys.version_info >= (3, 13):
+        assert result["files"] == 300 and result["failed"] == 0, result
+    else:  # without trackfd the limit still bites, but every failure is reported
+        assert result["files"] + result["failed"] == 300, result
+
+
+def test_an_executable_is_pinned_with_the_shared_libraries_it_loads(tmp_path, monkeypatch):
+    """node's own file was pinned but node still took 9.5 s on V2: libnode.so (74 MB)."""
+    node = tmp_path / "node-22"
+    node.write_bytes(b"\x7fELF" + b"\0" * 60)
+    node.chmod(0o755)
+    libnode = tmp_path / "libnode.so.127"
+    libnode.write_bytes(b"x")
+    ldd = (f"\tlinux-vdso.so.1 (0x0000)\n\tlibnode.so.127 => {libnode} (0x0000)\n"
+           "\t/lib/ld-linux-aarch64.so.1 (0x0000)\n\tlibgone.so => not found\n")
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return healthcheck.subprocess.CompletedProcess(argv, 0, stdout=ldd, stderr="")
+    monkeypatch.setattr(healthcheck.subprocess, "run", fake_run)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "node").symlink_to(node)
+    roots = healthcheck.pin_roots(["node"], [])
+    assert roots == [os.path.realpath(node), os.path.realpath(libnode)]
+    assert calls == [["ldd", os.path.realpath(node)]]
+
+
+def test_a_v1_session_resolves_nothing_until_a_warmup_call(monkeypatch):
+    """V1 starts this server in every session and never calls /warmup."""
+    monkeypatch.setattr(healthcheck, "pin_roots", lambda *a: (_ for _ in ()).throw(AssertionError))
+    warmup = healthcheck.Warmup(commands=["claude"], paths=["/usr/lib64/python3.13"])
+    assert warmup.state() == {"calls": [], "pinned_files": 0}

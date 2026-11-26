@@ -4,6 +4,11 @@ Runtime revisions and platform versions are separate. Only a GetAgentRuntime
 response for the submitted revision, with READY and the selected platform,
 completes a deployment. WORKSHOP_RUNTIME_PLATFORM_VERSION overrides the manifest
 default (V1); V2 is an explicit opt-in. A timeout retains the resource.
+
+On V2 the role Runtimes (deploy_role_runtime) also send the build warmup hook
+(``hooksConfiguration``), which calls the role image's POST /warmup before the
+snapshot every session restores (coding-agents/healthcheck.py). V1 requests never
+carry it, because V1 has no snapshot to warm.
 """
 from __future__ import annotations
 
@@ -38,8 +43,20 @@ _UPDATE_FIELDS = (
     "authorizerConfiguration", "requestHeaderConfiguration",
     "protocolConfiguration", "lifecycleConfiguration", "metadataConfiguration",
     "environmentVariables", "filesystemConfigurations",
-    "capacityProviderConfiguration",
+    "capacityProviderConfiguration", "hooksConfiguration", "resourceConfigurations",
 )
+# V2's build hook: POST /warmup on the image's health server, before the snapshot.
+WARMUP_HOOK = {"build": {"warmup": {"action": {"httpPost": {"path": "/warmup", "port": 8080}}}}}
+
+
+def apply_platform_hooks(request: dict, platform: str) -> dict:
+    """V1 has no snapshot to warm, so it never carries a hook. On V2 the request keeps
+    the hook its caller sent or the Runtime already had: only the role images serve
+    POST /warmup (deploy_role_runtime sends it), and a hook on an image without that
+    route would fail the V2 build (the coordinator and GitHub MCP servers)."""
+    if platform != "V2":
+        request.pop("hooksConfiguration", None)
+    return request
 
 
 class RuntimeDeploymentError(RuntimeError):
@@ -80,6 +97,13 @@ def require_runtime_sdk() -> None:
                 "Explicit AgentCore platform selection requires boto3/botocore 1.43.95 or newer. Install "
                 "the workshop's pinned deployment SDK in this Python interpreter."
             )
+    if selected_platform() == "V2":
+        for operation in ("CreateAgentRuntime", "UpdateAgentRuntime"):
+            if "hooksConfiguration" not in model.operation_model(operation).input_shape.members:
+                raise RuntimeDeploymentError(
+                    "The V2 build warmup hook requires boto3/botocore 1.44.0 or newer. Install "
+                    "the workshop's pinned deployment SDK in this Python interpreter."
+                )
 
 
 def control_client(region: str, session=None):
@@ -242,6 +266,7 @@ def create_runtime_with_role_retry(control, parameters: dict, budget_s: float = 
     platform = selected_platform(platform)
     request = copy.deepcopy(parameters)
     request["platformVersion"] = platform
+    apply_platform_hooks(request, platform)
     request.setdefault("clientToken", str(uuid.uuid4()))
     validate_environment(request.get("environmentVariables", {}), platform=platform)
     deadline = time.monotonic() + _timeout(budget_s)
@@ -285,6 +310,7 @@ def update_request(current: dict, changes: dict | None = None,
         network.pop("networkModeConfig", None)
     request["agentRuntimeId"] = current["agentRuntimeId"]
     request["platformVersion"] = platform
+    apply_platform_hooks(request, platform)
     request["clientToken"] = str(uuid.uuid4())
     validate_environment(request.get("environmentVariables", {}), platform=platform)
     return request
@@ -464,6 +490,8 @@ _WHY = {
     "environmentVariables": "settings the launcher reads at start (names only here)",
     "lifecycleConfiguration": "how long idle and total sessions may live",
     "platformVersion": "the Runtime platform this workshop selects",
+    "hooksConfiguration": "V2 only: warm the agent CLI into memory before the session snapshot",
+    "resourceConfigurations": "the memory each session starts with",
     "description": "a note shown in the AgentCore console",
 }
 
@@ -633,6 +661,7 @@ def explain_request(control, parameters: dict, *, runtime_id: str | None = None,
         operation = "CreateAgentRuntime"
         request = copy.deepcopy(parameters)
         request["platformVersion"] = platform
+        apply_platform_hooks(request, platform)
     # The CLI fills an idempotency token itself; a fixed one here would be reused.
     request.pop("clientToken", None)
     cli = re.sub(r"(?<!^)(?=[A-Z])", "-", operation).lower()
@@ -1092,6 +1121,8 @@ def deploy_role_runtime(control, *, name: str, image: str, role_arn: str,
         protocolConfiguration={"serverProtocol": "HTTP"},
         environmentVariables=environment,
         description=description,
+        # Every role image's health server answers it; dropped on V1.
+        hooksConfiguration=copy.deepcopy(WARMUP_HOOK),
         **fs_kwargs,
     ), runtime_id=runtime_id)
 

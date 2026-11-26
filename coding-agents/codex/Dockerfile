@@ -79,4 +79,5 @@ USER agent
 
 ENTRYPOINT ["/app/entrypoint.sh"]
 # /ping: HealthyBusy while the agent CLI runs, so a detached session keeps working.
-CMD ["python3", "/app/healthcheck.py", "--agent", "codex", "--busy", "codex"]
+# --pin-command: the files the V2 build warmup keeps in memory (healthcheck.py).
+CMD ["python3", "/app/healthcheck.py", "--agent", "codex", "--busy", "codex", "--pin-command", "codex", "--pin-command", "node", "--pin-command", "git", "--pin-command", "python3", "--pin", "/usr/lib64/python3.13", "--pin", "/opt/workshop-python"]

@@ -81,4 +81,5 @@ USER agent
 # entrypoint.sh starts the OTel collector at boot, then exec's the CMD.
 ENTRYPOINT ["/app/entrypoint.sh"]
 # /ping: HealthyBusy while the agent CLI runs, so a detached session keeps working.
-CMD ["python3", "/app/healthcheck.py", "--agent", "kiro", "--busy", "kiro-cli", "--busy", "kiro-cli-chat"]
+# --pin-command: the files the V2 build warmup keeps in memory (healthcheck.py).
+CMD ["python3", "/app/healthcheck.py", "--agent", "kiro", "--busy", "kiro-cli", "--busy", "kiro-cli-chat", "--pin-command", "kiro-cli", "--pin-command", "kiro-cli-chat", "--pin-command", "node", "--pin-command", "git", "--pin-command", "python3", "--pin", "/usr/lib64/python3.13", "--pin", "/opt/workshop-python"]

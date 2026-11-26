@@ -81,4 +81,5 @@ RUN python3 /opt/workshop-cli/cli_versions.py configure --cli claude-code \
 # entrypoint.sh starts the OTel collector at boot, then exec's the CMD.
 ENTRYPOINT ["/app/entrypoint.sh"]
 # /ping: HealthyBusy while the agent CLI runs, so a detached session keeps working.
-CMD ["python3", "/app/healthcheck.py", "--agent", "claude-code", "--busy", "claude", "--busy", "claude-code"]
+# --pin-command: the files the V2 build warmup keeps in memory (healthcheck.py).
+CMD ["python3", "/app/healthcheck.py", "--agent", "claude-code", "--busy", "claude", "--busy", "claude-code", "--pin-command", "claude", "--pin-command", "node", "--pin-command", "git", "--pin-command", "python3", "--pin", "/usr/lib64/python3.13", "--pin", "/opt/workshop-python"]

@@ -155,13 +155,13 @@ def test_live_readback_banner_formats_verify_exactly(tmp_path, tools, name, bann
 
 
 def test_sdk_specs_and_executing_environment_must_agree(monkeypatch):
-    assert cli.sdk_requirements() == ["boto3==1.43.115", "botocore==1.43.115"]
+    assert cli.sdk_requirements() == ["boto3==1.44.12", "botocore==1.44.12"]
     assert cli.runtime_platform_version() == "V1"
     monkeypatch.setattr(cli.importlib.metadata, "version", lambda name: "1.43.90")
     with pytest.raises(RuntimeError, match="Deploy SDK mismatch"):
         cli.require_deploy_sdk()
-    monkeypatch.setattr(cli.importlib.metadata, "version", lambda name: "1.43.115")
-    assert cli.require_deploy_sdk() == {"boto3": "1.43.115", "botocore": "1.43.115"}
+    monkeypatch.setattr(cli.importlib.metadata, "version", lambda name: "1.44.12")
+    assert cli.require_deploy_sdk() == {"boto3": "1.44.12", "botocore": "1.44.12"}
 
 
 def test_reader_emits_plain_specs_from_the_selected_manifest(tmp_path):
@@ -341,7 +341,7 @@ def test_bootstrap_reader_and_codex_edit_need_only_python_310_stdlib(tmp_path):
             [sys.executable, "-I", "-S", "-B", "-c", driver, str(HELPER), *arguments],
             capture_output=True, text=True, timeout=10, check=True)
         if arguments == ["sdk-requirements"]:
-            assert result.stdout == "boto3==1.43.115\nbotocore==1.43.115\n"
+            assert result.stdout == "boto3==1.44.12\nbotocore==1.44.12\n"
     assert config.read_bytes() == before.replace(b"= true # preserve", b"= false # preserve")
 
 

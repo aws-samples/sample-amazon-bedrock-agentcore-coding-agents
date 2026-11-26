@@ -1159,3 +1159,23 @@ def test_a_failure_reason_never_carries_a_kiro_key():
     out = deploy_module._safe_reason(
         "bad env KIRO_API_KEY=kak_0123456789abcdefABCDEF0123456789 or ksk_0123456789abcdef")
     assert "kak_" not in out and "ksk_" not in out
+
+
+@pytest.mark.parametrize("platform", ["V1", "V2"])
+def test_role_runtimes_carry_the_warmup_hook_only_on_v2(clock, monkeypatch, platform):
+    """Only role images answer POST /warmup, and V1 has no snapshot to warm."""
+    monkeypatch.setenv(deploy.PLATFORM_ENV, platform)
+    request = deploy.apply_platform_hooks(
+        {"hooksConfiguration": copy.deepcopy(deploy.WARMUP_HOOK)}, platform)
+    assert ("hooksConfiguration" in request) is (platform == "V2")
+    source = (ROOT / "coding-agents" / "runtime_deploy.py").read_text()
+    role_builder = source[source.index("def deploy_role_runtime"):source.index("def console_names")]
+    assert "hooksConfiguration=copy.deepcopy(WARMUP_HOOK)" in role_builder
+    # The coordinator and GitHub MCP servers have no /warmup: never a default hook.
+    assert source.count("hooksConfiguration=") == 1
+
+
+def test_an_update_preserves_or_drops_the_hook_with_the_platform(clock, monkeypatch):
+    current = runtime(platformVersion="V2", hooksConfiguration=copy.deepcopy(deploy.WARMUP_HOOK))
+    assert deploy.update_request(current, platform="V2")["hooksConfiguration"] == deploy.WARMUP_HOOK
+    assert "hooksConfiguration" not in deploy.update_request(current, platform="V1")
