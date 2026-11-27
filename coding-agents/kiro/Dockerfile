@@ -81,5 +81,7 @@ USER agent
 # entrypoint.sh starts the OTel collector at boot, then exec's the CMD.
 ENTRYPOINT ["/app/entrypoint.sh"]
 # /ping: HealthyBusy while the agent CLI runs, so a detached session keeps working.
-# --pin-command: the files the V2 build warmup keeps in memory (healthcheck.py).
-CMD ["python3", "/app/healthcheck.py", "--agent", "kiro", "--busy", "kiro-cli", "--busy", "kiro-cli-chat", "--pin-command", "kiro-cli", "--pin-command", "kiro-cli-chat", "--pin-command", "node", "--pin-command", "git", "--pin-command", "python3", "--pin", "/usr/lib64/python3.13", "--pin", "/opt/workshop-python"]
+# --pin-command/--pin: the files the V2 build warmup keeps in memory (healthcheck.py).
+# /usr/bin/aws runs on the system Python 3.9: its first call in a fresh V2 session
+# took 21.9 s unpinned (the dispatch's archive transfer uses it).
+CMD ["python3", "/app/healthcheck.py", "--agent", "kiro", "--busy", "kiro-cli", "--busy", "kiro-cli-chat", "--pin-command", "kiro-cli", "--pin-command", "kiro-cli-chat", "--pin-command", "node", "--pin-command", "git", "--pin-command", "python3", "--pin", "/usr/lib64/python3.13", "--pin", "/opt/workshop-python", "--pin", "/usr/bin/python3.9", "--pin", "/usr/lib/python3.9", "--pin", "/usr/lib64/python3.9"]
