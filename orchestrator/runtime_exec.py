@@ -641,8 +641,13 @@ def _interactive_dispatch_commands(agent_id: str, run_subdir: str,
 # the same Runtime answered in 4 s minutes later). Nothing has been typed into a shell
 # that never opened, so a bounded retry on the SAME session and shell IDs is safe: it
 # reaches the microVM the first attempt started. Any other error is raised at once.
-CONNECT_ATTEMPTS = 3
-_RETRY_STATUS = {429, 500, 502, 503, 504}
+#
+# 409 is the service asking for exactly that retry: on November 27 a V2 team build's
+# checker failed at once on "HTTP 409 Conflict - Session operation in progress, please
+# retry" while its session was still busy, and the build lost its checker. The backoff
+# (2, 4, 6, 8 s) stays inside the caller's deadline.
+CONNECT_ATTEMPTS = 5
+_RETRY_STATUS = {409, 429, 500, 502, 503, 504}
 
 
 def _transient_connect_error(exc: BaseException) -> bool:

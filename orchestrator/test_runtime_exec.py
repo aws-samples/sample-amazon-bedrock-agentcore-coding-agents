@@ -807,3 +807,22 @@ def test_the_python_310_asyncio_timeout_class_is_transient(monkeypatch):
         TimeoutError=Py310AsyncioTimeout, sleep=asyncio.sleep))
     assert runtime_exec._transient_connect_error(Py310AsyncioTimeout())
     assert not runtime_exec._transient_connect_error(ValueError("region mismatch"))
+
+
+def test_a_session_operation_in_progress_409_is_retried_on_a_new_shell():
+    """November 27, V2: "HTTP 409 Conflict - Session operation in progress, please retry"
+    failed the checker's first connect, and nothing retried it."""
+    import types
+
+    class InvalidStatus(Exception):
+        def __init__(self, code):
+            super().__init__(f"server rejected WebSocket connection: HTTP {code}")
+            self.response = types.SimpleNamespace(status_code=code)
+
+    assert runtime_exec._transient_connect_error(InvalidStatus(409))
+    assert not runtime_exec._transient_connect_error(InvalidStatus(403))
+    client = _HandshakeClient([InvalidStatus(409), InvalidStatus(409), "SHELL"])
+    shell, slept = _open_through_retry(client)
+    assert shell == "SHELL" and slept == [2.0, 4.0]
+    ids = [c["shell_id"] for c in client.calls]
+    assert ids[0] == "shell-1" and len(set(ids)) == 3
