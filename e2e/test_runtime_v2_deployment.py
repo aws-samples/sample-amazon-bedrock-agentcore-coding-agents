@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "coding-agents"))
 import runtime_deploy as deploy
+import cli_versions
 
 ACCOUNT = "111122223333"
 REGION = "us-west-2"
@@ -586,7 +587,7 @@ def test_actual_role_paths_use_selected_platform_and_record_real_revision(
         role, path, platform, clock, tmp_path, monkeypatch):
     if platform is None:
         monkeypatch.delenv(deploy.PLATFORM_ENV)
-        platform = "V1"
+        platform = cli_versions.runtime_platform_version()
     else:
         monkeypatch.setenv(deploy.PLATFORM_ENV, platform)
     monkeypatch.setenv("KIRO_API_KEY", "never-store-this-value")
@@ -650,7 +651,7 @@ def test_gateway_adapter_preserves_state_and_mcp_configuration(
         clock, tmp_path, monkeypatch, platform, existing):
     if platform is None:
         monkeypatch.delenv(deploy.PLATFORM_ENV)
-        platform = "V1"
+        platform = cli_versions.runtime_platform_version()
     else:
         monkeypatch.setenv(deploy.PLATFORM_ENV, platform)
     gateway = load_file("gateway_v2_adapter", ROOT / "coding-agents/gateway_mcp/deploy_runtime.py")
@@ -750,7 +751,7 @@ def test_coordinator_native_cdk_state_without_revision_selects_observed_runtime(
         clock, tmp_path, monkeypatch, platform):
     if platform is None:
         monkeypatch.delenv(deploy.PLATFORM_ENV)
-        platform = "V1"
+        platform = cli_versions.runtime_platform_version()
     else:
         monkeypatch.setenv(deploy.PLATFORM_ENV, platform)
     module = load_file("coordinator_native_missing_version", ROOT / "orchestrator-agent/promote_runtime.py")

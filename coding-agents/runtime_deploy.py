@@ -3,7 +3,7 @@
 Runtime revisions and platform versions are separate. Only a GetAgentRuntime
 response for the submitted revision, with READY and the selected platform,
 completes a deployment. WORKSHOP_RUNTIME_PLATFORM_VERSION overrides the manifest
-default (V1); V2 is an explicit opt-in. A timeout retains the resource.
+default (V2 since November 27; V1 remains selectable). A timeout retains the resource.
 
 On V2 the role Runtimes (deploy_role_runtime) also send the build warmup hook
 (``hooksConfiguration``), which calls the role image's POST /warmup before the

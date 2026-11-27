@@ -27,6 +27,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "coding-agents"))
+import cli_versions  # noqa: E402
+DEFAULT_PLATFORM = cli_versions.runtime_platform_version()
+sys.path.insert(0, str(ROOT / "coding-agents"))
 import runtime_deploy  # noqa: E402
 
 ROLES = ("claude-code", "codex", "kiro", "claude-code-validator", "opencode")
@@ -67,7 +70,7 @@ def runtime(runtime_id="rt-kept", version="1", **extra):
     return {
         "agentRuntimeId": runtime_id, "agentRuntimeName": extra.pop("name", "agent"),
         "agentRuntimeArn": f"arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:runtime/{runtime_id}",
-        "agentRuntimeVersion": version, "status": "READY", "platformVersion": "V1",
+        "agentRuntimeVersion": version, "status": "READY", "platformVersion": DEFAULT_PLATFORM,
         "createdAt": 100, "lastUpdatedAt": 100, **extra,
     }
 
@@ -270,7 +273,7 @@ def test_receipt_reports_what_aws_accepted_and_never_env_values():
     text = buffer.getvalue()
     assert "What this created: an Amazon Bedrock AgentCore Runtime" in text
     assert f"Runtime ARN:     {accepted['agentRuntimeArn']}" in text
-    assert "Revision:        1, platform V1, READY" in text
+    assert f"Revision:        1, platform {DEFAULT_PLATFORM}, READY" in text
     assert IMAGE in text and accepted["roleArn"] in text
     assert "VPC, 2 subnets, 1 security group" in text
     assert f"/mnt/s3files from {AP}" in text
@@ -282,7 +285,7 @@ def test_receipt_reports_what_aws_accepted_and_never_env_values():
     # The saved connection is unchanged: a plain dict of the same four or five fields.
     assert json.loads(json.dumps(record)) == {
         "runtime_id": "rt-kept", "runtime_arn": accepted["agentRuntimeArn"],
-        "runtime_version": "1", "runtime_status": "READY", "platform_version": "V1"}
+        "runtime_version": "1", "runtime_status": "READY", "platform_version": DEFAULT_PLATFORM}
 
 
 def test_receipt_names_a_runtime_without_a_mount():
@@ -371,11 +374,11 @@ def test_coordinator_receipt_reads_local_state_only(tmp_path):
                                       "roleArn": "arn:aws:iam::1:role/orch"}}}}}}))
     (cli / "runtime-platforms.json").write_text(json.dumps({"default": {"orchestrator": {
         "runtime_id": "orch-1", "runtime_arn": arn, "runtime_version": "2",
-        "runtime_status": "READY", "platform_version": "V1"}}}))
+        "runtime_status": "READY", "platform_version": DEFAULT_PLATFORM}}}))
 
     text = "\n".join(module.receipt_lines(project))
     assert "the coordinator, an Amazon Bedrock AgentCore Runtime" in text
-    assert f"Runtime ARN:     {arn}" in text and "Revision:        2, platform V1, READY" in text
+    assert f"Runtime ARN:     {arn}" in text and f"Revision:        2, platform {DEFAULT_PLATFORM}, READY" in text
     assert "us.model (ORCHESTRATOR_MODEL_ID)" in text
     assert "arn:aws:iam::1:role/orch" in text
     assert "CloudFormation stack AgentCore-CodingAgents-default" in text

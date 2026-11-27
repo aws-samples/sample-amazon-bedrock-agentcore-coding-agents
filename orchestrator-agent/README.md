@@ -74,9 +74,8 @@ cd ~/sample-amazon-bedrock-agentcore-coding-agents/orchestrator-agent
 ./deploy-coordinator.sh
 ```
 
-**V1 is the default.** To opt into V2, first run
-`export WORKSHOP_RUNTIME_PLATFORM_VERSION=V2` in that terminal. Set it to `V1`
-to select V1 explicitly. Only these exact values are accepted; an unset setting
+**V2 is the default** (November 27, at the service team's request). To select V1
+instead, first run `export WORKSHOP_RUNTIME_PLATFORM_VERSION=V1` in that terminal. Only these exact values are accepted; an unset setting
 uses the default in `coding-agents/cli-versions.json`.
 
 The script prints the wiring, stages the engine, creates the CLI project, and
