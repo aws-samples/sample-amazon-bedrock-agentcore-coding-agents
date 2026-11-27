@@ -751,7 +751,10 @@ async def _drive_shell_connected(runtime_arn: str, command: str, region: str,
         async with _open_shell(client, runtime_arn, session_id, live[0], deadline,
                                new_shell_on_retry=not execution.get("attempted"),
                                connected=_connected) as shell:
+            reader = shell
             if not execution.get("attempted"):
+                # Type only once the shell has started: see _await_shell_ready.
+                reader = await _await_shell_ready(shell, deadline)
                 # A failed send can be ambiguous: bytes may have reached the Runtime.
                 execution["attempted"] = True
                 for piece in frames(typeable(command)):
@@ -761,7 +764,7 @@ async def _drive_shell_connected(runtime_arn: str, command: str, region: str,
                 # A new PTY, not the one that ran the command: its result is unknown.
                 break
             status_seen, exit_code = await _read_until_status(
-                shell, out, pending, on_line, deadline, timeout_s)
+                reader, out, pending, on_line, deadline, timeout_s)
             # SDK versions can consume the termination frame and expose its result
             # on the shell. CLOSE alone means eviction/disconnection, never success.
             if exit_code is None and type(getattr(shell, "exit_code", None)) is int:
@@ -786,6 +789,75 @@ async def _drive_shell_connected(runtime_arn: str, command: str, region: str,
             "execution success is unknown")
     return {"raw": "".join(out), "exit": exit_code,
             "session_id": session_id}
+
+
+# Seconds to wait for a new shell's first output before typing into it anyway.
+SHELL_READY_WAIT_S = 60.0
+
+
+class _Replayed:
+    """A shell whose frame stream starts with frames already read from it, then the
+    read still in flight (never cancelled: a cancelled read can lose its data)."""
+
+    def __init__(self, shell: Any, iterator: Any, frames: list[Any], pending: Any = None):
+        self._shell, self._it, self._frames, self._pending = shell, iterator, frames, pending
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._frames:
+            return self._frames.pop(0)
+        if self._pending is not None:
+            task, self._pending = self._pending, None
+            return await task
+        return await self._it.__anext__()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._shell, name)
+
+
+async def _await_shell_ready(shell: Any, deadline: float,
+                             wait_s: float | None = None) -> Any:
+    """Wait for the shell's first output (its prompt) before the command is typed.
+
+    November 27, platform V2: a team build's Codex dispatch opened a shell, typed
+    its command at once, and then waited 30 minutes. The session held only an idle
+    login shell: no Codex process and no work directory. A freshly restored V2
+    microVM can take seconds to spawn its PTY ("PTY spawn failed: ... timed out
+    after 5s" in the same build), and keystrokes sent before then never reached
+    the shell. Frames read here are replayed to the reader, and a read still in
+    flight when the wait ends is handed over, not cancelled, so none is lost.
+    With no output within the wait (60 s, at most a tenth of the time left), the
+    command is typed anyway, as before.
+    """
+    from bedrock_agentcore.runtime.shell import ShellChannel  # noqa: PLC0415
+    it = shell.__aiter__()
+    seen: list[Any] = []
+    wait = SHELL_READY_WAIT_S if wait_s is None else wait_s
+    now = time.monotonic()
+    # Never spend more than a tenth of what is left: the command still needs it.
+    until = min(deadline, now + min(wait, max(0.0, deadline - now) * 0.1))
+    pending = None
+    while True:
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            break
+        pending = asyncio.ensure_future(it.__anext__())
+        done, _ = await asyncio.wait({pending}, timeout=remaining)
+        if not done:
+            break                      # still in flight: the reader awaits it
+        task, pending = pending, None
+        try:
+            frame = task.result()
+        except StopAsyncIteration:
+            break
+        seen.append(frame)
+        if getattr(frame, "channel", None) in (
+                ShellChannel.STDOUT, ShellChannel.STDERR, ShellChannel.STATUS,
+                ShellChannel.CLOSE):
+            break
+    return _Replayed(shell, it, seen, pending)
 
 
 async def _read_until_status(shell: Any, out: list[str], pending: list[str],

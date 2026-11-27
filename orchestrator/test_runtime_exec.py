@@ -826,3 +826,61 @@ def test_a_session_operation_in_progress_409_is_retried_on_a_new_shell():
     assert shell == "SHELL" and slept == [2.0, 4.0]
     ids = [c["shell_id"] for c in client.calls]
     assert ids[0] == "shell-1" and len(set(ids)) == 3
+
+
+class _SlowStartShell:
+    """A shell whose PTY prints its prompt only after a delay (a restored V2 microVM)."""
+
+    def __init__(self, prompt_after_s, prompt=True):
+        import asyncio
+        self.events, self.sent = [], []
+        self._queue = asyncio.Queue()
+        self._prompt_after_s, self._prompt = prompt_after_s, prompt
+
+    def __aiter__(self):
+        import asyncio
+        from bedrock_agentcore.runtime.shell import ShellChannel
+
+        async def start():
+            await asyncio.sleep(self._prompt_after_s)
+            if self._prompt:
+                self.events.append("prompt")
+                await self._queue.put(type("F", (), {"channel": ShellChannel.STDOUT, "text": "$ "})())
+        asyncio.get_running_loop().create_task(start())
+        return self
+
+    async def __anext__(self):
+        return await self._queue.get()
+
+    async def send(self, data):
+        self.events.append("send")
+        self.sent.append(data)
+
+
+def test_the_command_is_typed_only_after_the_new_shell_prints_its_prompt():
+    """November 27, V2: keystrokes typed before a restored session's PTY spawned never
+    reached it; Codex's dispatch then waited 30 minutes beside an idle shell."""
+    import asyncio
+    import time
+
+    async def go():
+        shell = _SlowStartShell(0.3)
+        reader = await runtime_exec._await_shell_ready(shell, time.monotonic() + 30)
+        await shell.send("cmd")
+        first = await reader.__anext__()
+        return shell.events, first.text
+    events, first = asyncio.run(go())
+    assert events == ["prompt", "send"]
+    assert first == "$ ", "the prompt frame is replayed to the reader, not lost"
+
+
+def test_a_shell_that_never_prints_still_gets_its_command_after_the_wait():
+    import asyncio
+    import time
+
+    async def go():
+        shell = _SlowStartShell(10, prompt=False)
+        t = time.monotonic()
+        await runtime_exec._await_shell_ready(shell, time.monotonic() + 30, wait_s=0.2)
+        return time.monotonic() - t
+    assert asyncio.run(go()) < 2
