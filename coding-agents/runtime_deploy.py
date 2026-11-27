@@ -1190,6 +1190,16 @@ def console_sheet(*, name: str, platform: str, image: str, role_name: str, names
         "  Runtime details",
         f"    Name                          {name}   (replace the suggested name)",
         f"    Runtime platform versions     {platform}",
+    ]
+    if platform == "V2":
+        # The role images answer POST /warmup (healthcheck.py); the console's
+        # defaults for the hook are the same port and path.
+        lines += [
+            "    Speed up agent with warmup hook   tick it",
+            "      Port                        8080",
+            "      Path                        warmup   (after the /)",
+        ]
+    lines += [
         "    Compute type                  microVMs",
         "  Agent source",
         "    Source type                   ECR Container",
@@ -1215,7 +1225,8 @@ def console_sheet(*, name: str, platform: str, image: str, role_name: str, names
     for key, value in environment.items():
         lines.append(f"      {key:<28}{value}")
     lines += ["", "Then choose Create runtime. Its status changes from Creating to Active "
-              "within about a minute.",
+              + ("in about four minutes: V2 prepares a snapshot of the agent that every "
+                 "session starts from." if platform == "V2" else "within about a minute."),
               "The success banner suggests updating the IAM execution role. No change is "
               "needed: the prepared role already has what Lab 1 needs.",
               "Optional local record: run python3 deploy.py --adopt from this agent's directory "
@@ -1245,6 +1256,12 @@ def check_console_runtime(current: dict | None, *, image: str, role_name: str,
     if platform and actual_platform is not None:
         check(actual_platform == platform, f"platform {platform}",
               f"choose {platform} under Runtime platform versions (Update runtime)")
+    if (platform or actual_platform) == "V2":
+        action = ((((current.get("hooksConfiguration") or {}).get("build") or {})
+                   .get("warmup") or {}).get("action") or {}).get("httpPost") or {}
+        check(action.get("path") == "/warmup" and action.get("port") in (None, 8080),
+              "warmup hook POST /warmup on port 8080",
+              "tick Speed up agent with warmup hook (port 8080, path warmup) (Update runtime)")
     uri = ((current.get("agentRuntimeArtifact") or {}).get("containerConfiguration") or {}).get(
         "containerUri", "")
     check(uri == image, "image is the workshop's pre-built image", f"Image URI must be {image}")
@@ -1274,8 +1291,12 @@ def check_console_runtime(current: dict | None, *, image: str, role_name: str,
     return checks
 
 
-def adopt_console_runtime(control, *, name: str, wait_s: float = 180, **expected) -> tuple:
-    """Find the Runtime by name, wait out creation, and check it; (record, checks)."""
+def adopt_console_runtime(control, *, name: str, wait_s: float | None = None,
+                          **expected) -> tuple:
+    """Find the Runtime by name, wait out creation, and check it; (record, checks).
+    V2 prepares a snapshot while CREATING (about four minutes), so it waits longer."""
+    if wait_s is None:
+        wait_s = READY_TIMEOUT_SECONDS if expected.get("platform") == "V2" else 180
     current = _by_name(control, name)
     deadline = time.monotonic() + wait_s
     while current is not None and current.get("status") in {"CREATING", "UPDATING"} \

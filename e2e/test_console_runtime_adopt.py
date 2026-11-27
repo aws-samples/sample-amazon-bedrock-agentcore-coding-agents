@@ -137,3 +137,30 @@ def test_the_sheet_uses_the_same_console_choices_as_the_lab_page():
     assert "    Filesystem   " not in sheet and "    Access point   " not in sheet
     assert "Inbound Auth                    leave the defaults: Protocol HTTP, Use IAM permissions" in sheet
     assert "the prepared role already has what Lab 1 needs" in sheet
+
+
+def test_on_v2_the_sheet_says_to_tick_the_warmup_hook_and_wait_longer():
+    """The console offers the hook under V2 (Speed up agent with warmup hook), with the
+    same port and path the role images serve; V1 shows neither."""
+    args = dict(name="claude_code", image=IMAGE, role_name=ROLE, names={"access_point": "fsap-1"},
+                mount_path="/mnt/s3files", environment=EXPECTED["environment"], mount_ap_arn=AP)
+    v2 = "\n".join(runtime_deploy.console_sheet(platform="V2", **args))
+    v1 = "\n".join(runtime_deploy.console_sheet(platform="V1", **args))
+    assert "Speed up agent with warmup hook   tick it" in v2
+    assert "8080" in v2 and "warmup   (after the /)" in v2 and "about four minutes" in v2
+    assert "warmup" not in v1 and "within about a minute" in v1
+
+
+def test_a_v2_runtime_without_the_warmup_hook_is_not_recorded():
+    built = dict(copy.deepcopy(BUILT), platformVersion="V2")
+    record, checks = runtime_deploy.adopt_console_runtime(
+        Control([built]), name="claude_code", platform="V2", wait_s=0, **EXPECTED)
+    assert record is None and failing(checks) == ["warmup hook POST /warmup on port 8080"]
+    built["hooksConfiguration"] = {"build": {"warmup": {"action": {"httpPost": {"path": "/warmup"}}}}}
+    record, checks = runtime_deploy.adopt_console_runtime(
+        Control([built]), name="claude_code", platform="V2", wait_s=0, **EXPECTED)
+    assert record is not None and not failing(checks)
+    # V1 never needs it.
+    record, _ = runtime_deploy.adopt_console_runtime(
+        Control([copy.deepcopy(BUILT)]), name="claude_code", platform="V1", wait_s=0, **EXPECTED)
+    assert record is not None
