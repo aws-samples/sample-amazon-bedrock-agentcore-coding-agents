@@ -94,6 +94,8 @@ def test_a_throttled_or_unavailable_service_is_retried_but_a_refusal_is_not():
 
 def test_the_retry_is_bounded_by_attempts_and_by_the_deadline():
     with pytest.raises(TimeoutError):
-        _use(_Client([TimeoutError("a"), TimeoutError("b"), TimeoutError("c"), "SHELL"]))
+        # Every attempt times out; the shell after them is never reached.
+        _use(_Client([TimeoutError(str(i)) for i in range(runtime_exec.CONNECT_ATTEMPTS)]
+                     + ["SHELL"]))
     with pytest.raises(TimeoutError):
         _use(_Client([TimeoutError("late"), "SHELL"]), deadline_s=1.0)
